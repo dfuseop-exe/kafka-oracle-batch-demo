@@ -1,0 +1,256 @@
+openapi: 3.1.0
+info:
+  title: Subscriber Audit & Change-History API (Sanitized Sample Contract)
+  version: 1.0.0
+  description: |
+    Anonymized OpenAPI 3.1 sample contract illustrating the REST design patterns used in
+    high-TPS group profile retrieval and field-level audit history APIs:
+    - Request correlation via X-Request-ID echo
+    - Strict UTC date-window validation
+    - Hardcoded enum-to-SQL sort literals (zero string interpolation)
+    - 19-digit numeric IDs serialized as strings to prevent JS precision loss
+    - Explicit nullable oldValue/newValue transitions for field-level audit trails
+    - RFC 7807 problem+json error payloads
+
+    NOTE: Paths, schemas, and field names are anonymized public samples. No internal
+    hostnames, table names, or customer identifiers are included.
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+servers:
+  - url: https://api.example.com
+    description: Illustrative placeholder host (not a live endpoint)
+tags:
+  - name: Profile
+    description: Real-time group state backed by distributed key-value storage
+  - name: Audit
+    description: Historical field-level change trails backed by indexed relational storage
+paths:
+  /v1/groups/profile:
+    get:
+      tags: [Profile]
+      operationId: getGroupProfile
+      summary: Retrieve live group profile by groupId or memberId
+      parameters:
+        - name: groupId
+          in: query
+          description: Numeric group identifier (mutually optional with memberId; at least one required)
+          schema:
+            type: string
+            pattern: '^[0-9]{1,20}$'
+        - name: memberId
+          in: query
+          description: Alphanumeric member identifier used to resolve group membership
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9]{6,20}$'
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: Active, paused, or pending-closure group profile
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestIdEcho'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupProfileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /v1/audit/groups/{groupId}/history:
+    get:
+      tags: [Audit]
+      operationId: getGroupChangeHistory
+      summary: Query chronological field-level change history across a UTC date window
+      parameters:
+        - name: groupId
+          in: path
+          required: true
+          description: 19-digit numeric group identifier (handled as BigDecimal/string)
+          schema:
+            type: string
+            pattern: '^[0-9]{1,20}$'
+        - name: startDate
+          in: query
+          required: true
+          description: Inclusive UTC timestamp (ISO-8601)
+          schema:
+            type: string
+            format: date-time
+          example: '2026-12-01T00:00:00Z'
+        - name: endDate
+          in: query
+          required: true
+          description: Exclusive UTC timestamp (ISO-8601)
+          schema:
+            type: string
+            format: date-time
+          example: '2026-12-08T00:00:00Z'
+        - name: fieldKey
+          in: query
+          required: false
+          description: Optional attribute filter (bound as prepared-statement parameter)
+          schema:
+            type: string
+            maxLength: 64
+        - name: orderBy
+          in: query
+          required: false
+          description: Validated sort direction mapped strictly to hardcoded SQL ASC/DESC literals
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - $ref: '#/components/parameters/RequestIdHeader'
+      responses:
+        '200':
+          description: Ordered list of field-level oldValue → newValue audit transitions
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestIdEcho'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangeHistoryResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  parameters:
+    RequestIdHeader:
+      name: X-Request-ID
+      in: header
+      required: false
+      description: Optional client correlation token echoed in responses and structured logs
+      schema:
+        type: string
+        maxLength: 128
+
+  headers:
+    RequestIdEcho:
+      description: Echoed or server-generated correlation ID
+      schema:
+        type: string
+
+  schemas:
+    GroupProfileResponse:
+      type: object
+      required: [groupId, status, members]
+      properties:
+        groupId:
+          type: string
+          description: Exact plain string representation to avoid IEEE-754 precision loss
+          example: '1048576901234567891'
+        status:
+          type: string
+          enum: [ACTIVE, PAUSED, PENDING_CLOSURE]
+        updatedAt:
+          type: string
+          format: date-time
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupMember'
+
+    GroupMember:
+      type: object
+      required: [memberId, role]
+      properties:
+        memberId:
+          type: string
+          example: 'MBR1002003'
+        role:
+          type: string
+          enum: [OWNER, MEMBER]
+        displayName:
+          type: string
+          example: 'Sample Member'
+
+    ChangeHistoryResponse:
+      type: object
+      required: [groupId, totalEvents, events]
+      properties:
+        groupId:
+          type: string
+          example: '1048576901234567891'
+        totalEvents:
+          type: integer
+          minimum: 0
+          example: 2
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldChangeEvent'
+
+    FieldChangeEvent:
+      type: object
+      required: [eventId, fieldKey, oldValue, newValue, changedAt]
+      description: Explicitly preserves null oldValue/newValue keys (@JsonInclude(ALWAYS))
+      properties:
+        eventId:
+          type: string
+          example: 'EVT-900412'
+        fieldKey:
+          type: string
+          example: 'status'
+        oldValue:
+          type: ['string', 'null']
+          example: 'PAUSED'
+        newValue:
+          type: ['string', 'null']
+          example: 'ACTIVE'
+        changedAt:
+          type: string
+          format: date-time
+          example: '2026-12-05T09:14:22Z'
+
+    ProblemDetail:
+      type: object
+      required: [type, title, status, detail]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: 'https://api.example.com/errors/validation-failed'
+        title:
+          type: string
+          example: 'Invalid query parameter'
+        status:
+          type: integer
+          example: 400
+        detail:
+          type: string
+          example: "Parameter 'orderBy' must be one of: asc, desc"
+        field:
+          type: ['string', 'null']
+          example: 'orderBy'
+        requestId:
+          type: string
+          example: 'req-8829-demo'
+
+  responses:
+    BadRequest:
+      description: Malformed or invalid request parameters
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotFound:
+      description: Group not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    UnprocessableEntity:
+      description: Entity exists in a non-servable terminal state (e.g., TERMINATED)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
